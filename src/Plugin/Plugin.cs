@@ -17,7 +17,7 @@ using Lumina.Text;
 
 namespace Resonance.Plugin;
 
-public sealed class Plugin : IDalamudPlugin
+public sealed class Plugin : IAsyncDalamudPlugin
 {
     [PluginService] internal static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
     [PluginService] internal static IAddonLifecycle AddonLifecycle { get; private set; } = null!;
@@ -52,7 +52,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Func<string, CancellationToken, ValueTask<IProcessLifetimeLease>> acquireLifetimeLease;
     private readonly CancellationTokenSource startupShutdown = new();
     private IProcessLifetimeLease? lifetimeLease;
-    private readonly Task startupTask;
+    private Task? startupTask;
     private readonly object disposeGate = new();
     private Task? disposeTask;
     private Exception? startupFailure;
@@ -77,6 +77,11 @@ public sealed class Plugin : IDalamudPlugin
         Configuration.MigrateCastingV2(catalog, EnglishTerritoryName,
             message => Log.Information("Casting configuration: {Message}", message));
         PluginInterface.SavePluginConfig(Configuration);
+    }
+
+    public Task LoadAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         PluginInterface.UiBuilder.Draw += windows.Draw;
         Framework.Update += UpdateCudaDownloadNotification;
         PluginInterface.UiBuilder.DisableCutsceneUiHide = true;
@@ -87,6 +92,7 @@ public sealed class Plugin : IDalamudPlugin
             HelpMessage = "Open Resonance settings.",
         });
         startupTask = Task.Run(() => InitializeAsync(startupShutdown.Token));
+        return Task.CompletedTask;
     }
 
     private async Task InitializeAsync(CancellationToken token)
@@ -551,7 +557,7 @@ public sealed class Plugin : IDalamudPlugin
         }
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
         Task teardown;
         lock (disposeGate)
@@ -561,28 +567,16 @@ public sealed class Plugin : IDalamudPlugin
                 Interlocked.Exchange(ref disposed, 1);
                 try { startupShutdown.Cancel(); }
                 catch (ObjectDisposedException) { }
-                DetachPluginSubscriptions();
                 disposeTask = Task.Run(DisposeCoreAsync);
                 ProcessTeardownBarrier.Publish(disposeTask);
             }
             teardown = disposeTask;
         }
 
-        // Dalamud may invoke Dispose on the framework thread.  Waiting there
-        // can deadlock teardown that is quiescing a queued framework action.
-        // The task retains this Plugin and all owned services until complete;
-        // later non-framework callers join the same task.
-        if (!Framework.IsInFrameworkUpdateThread)
+        try { await teardown.ConfigureAwait(false); }
+        catch (Exception error)
         {
-            try { teardown.GetAwaiter().GetResult(); }
-            catch (Exception error)
-            {
-                // The process barrier retains this fault and prevents a new
-                // native owner from loading.  Do not let an unload caller
-                // lose that restart-required diagnostic behind a synchronous
-                // Dispose exception.
-                Log.Error(error, "Resonance teardown failed; restart is required before reload");
-            }
+            Log.Error(error, "Resonance teardown failed; restart is required before reload");
         }
     }
 
@@ -595,8 +589,17 @@ public sealed class Plugin : IDalamudPlugin
             failures.Add(new InvalidOperationException($"{resource} teardown failed", error));
         }
 
-        try { await startupTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
-        catch (Exception error) { Record("Plugin startup", error); }
+        if (startupTask is { } startup)
+        {
+            try
+            {
+                if (Framework.IsFrameworkUnloading) DetachPluginSubscriptions();
+                else await Framework.RunOnFrameworkThread(DetachPluginSubscriptions).ConfigureAwait(false);
+            }
+            catch (Exception error) { Record("Plugin subscriptions", error); }
+            try { await startup.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+            catch (Exception error) { Record("Plugin startup", error); }
+        }
         var ownedFailures = await DisposeOwnedServicesAsync(lifetimeLease).ConfigureAwait(false);
         failures.AddRange(ownedFailures);
         try { startupShutdown.Dispose(); }

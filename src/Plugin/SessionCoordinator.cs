@@ -1332,6 +1332,8 @@ public sealed class SessionCoordinator : IAsyncDisposable
                 profileCache[predictedCacheKey] = predictedProfile;
                 return UseVoice(line, language, predictedModelHash, predictedProfile);
             }
+            if (GetPinnedFallback(line, language, predictedModelHash) is { } predictedPinned)
+                return UseVoice(line, language, predictedModelHash, predictedPinned);
 
             if (line.SpeakerId is > 0)
                 throw new InvalidOperationException(
@@ -3108,18 +3110,18 @@ public sealed class SessionCoordinator : IAsyncDisposable
         lock (disposalGate)
         {
             if (disposalTask is not null) return new ValueTask(disposalTask);
-            var disposingFromFrameworkThread = IsFrameworkThread;
+            var avoidFrameworkDispatch = IsFrameworkThread || framework.IsFrameworkUnloading;
             // Disable callbacks before handing teardown to the worker.  The
             // worker must not be the first code to publish shutdown while a
             // framework callback can still enqueue more work.
             Interlocked.Exchange(ref disposed, 1);
             disposalTask = Task.Run(async () =>
-                await DisposeCoreAsync(disposingFromFrameworkThread).ConfigureAwait(false));
+                await DisposeCoreAsync(avoidFrameworkDispatch).ConfigureAwait(false));
             return new ValueTask(disposalTask);
         }
     }
 
-    private async ValueTask DisposeCoreAsync(bool disposingFromFrameworkThread)
+    private async ValueTask DisposeCoreAsync(bool avoidFrameworkDispatch)
     {
         cutsceneControl.EndScene();
         var failures = new List<Exception>();
@@ -3152,7 +3154,7 @@ public sealed class SessionCoordinator : IAsyncDisposable
 
         BestEffortSync("Initial pre-dub cancellation", CancelPreDubOnFramework);
         BestEffortSync("Initial session cancellation", () => CancelSession(avoidFrameworkDispatch: true));
-        BestEffortSync("Debug inference cancellation", () => CancelDebugInference(disposingFromFrameworkThread));
+        BestEffortSync("Debug inference cancellation", () => CancelDebugInference(avoidFrameworkDispatch));
         try { officialObservationShutdown.Cancel(throwOnFirstException: false); }
         catch (Exception error) { Record("Coordinator cancellation", error); }
         Task? debugOperation;
@@ -3189,13 +3191,12 @@ public sealed class SessionCoordinator : IAsyncDisposable
         }
         Task[] coordinatorOperations;
         Task[] frameworkDispatchOperations;
-        var disposingFromFrameworkDispatch = disposingFromFrameworkThread;
         lock (coordinatorTaskGate)
         {
             coordinatorOperations = coordinatorTasks
                 .Where(task => !frameworkDispatchTasks.Contains(task))
                 .ToArray();
-            frameworkDispatchOperations = disposingFromFrameworkDispatch
+            frameworkDispatchOperations = avoidFrameworkDispatch
                 ? []
                 : frameworkDispatchTasks.ToArray();
         }
@@ -3219,7 +3220,7 @@ public sealed class SessionCoordinator : IAsyncDisposable
         BestEffortSync("Audio engine", () => audio?.Dispose());
         if (audio is null)
             BestEffortSync("FFXIV game mixer backend", () => gameMixerBackend?.Dispose());
-        await BestEffortAsync("Lip-sync service", () => lipSync.DisposeAsync(disposingFromFrameworkThread).AsTask());
+        await BestEffortAsync("Lip-sync service", () => lipSync.DisposeAsync(avoidFrameworkDispatch).AsTask());
         BestEffortSync("Debug gate", debugGate.Dispose);
         BestEffortSync("Event gate", eventGate.Dispose);
         BestEffortSync("Coordinator cancellation", officialObservationShutdown.Dispose);
