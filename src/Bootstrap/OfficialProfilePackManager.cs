@@ -261,14 +261,14 @@ public sealed class OfficialProfilePackManager : IDisposable
         foreach (var row in rows)
         {
             token.ThrowIfCancellationRequested();
-            var group = catalog.GetGroup(row.GroupId)
+            var group = catalog.GetPackGroup(row.GroupId)
                         ?? throw new InvalidDataException($"Pack references unknown official group '{row.GroupId}'");
             if (!group.ExactActorTokens.Any(value => String.Equals(
                     NormalizeToken(value), NormalizeToken(row.ActorToken), StringComparison.Ordinal)))
                 throw new InvalidDataException($"Pack actor token does not belong to group '{row.GroupId}'");
-            var canonicalKey = OfficialVoiceCatalog.CanonicalSpeakerKey(group.Id);
+            var packSpeakerKey = $"official:{group.Id}";
             var existing = await voices.GetBestVoiceByStableKeyAsync(
-                canonicalKey, row.Language, modelHash, token).ConfigureAwait(false);
+                packSpeakerKey, row.Language, modelHash, token).ConfigureAwait(false);
             var reference = new VoiceReference(row.Embedding, row.Codes, row.RvqLength,
                 row.Codebooks, row.Transcript);
             var profile = VoiceRegistry.CreateProfile(
@@ -287,7 +287,7 @@ public sealed class OfficialProfilePackManager : IDisposable
             if (existing is not { Kind: VoiceProfileKind.Official })
             {
                 var speaker = await voices.ResolveSpeakerAsync(
-                    canonicalKey, null, group.Label, 0, row.Language, token).ConfigureAwait(false);
+                    packSpeakerKey, null, group.Label, 0, row.Language, token).ConfigureAwait(false);
                 await voices.SaveAndAssignAsync(speaker.Id, profile, token).ConfigureAwait(false);
                 changed = true;
             }

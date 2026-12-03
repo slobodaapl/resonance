@@ -82,13 +82,16 @@ public sealed partial class OfficialProfilePackManagerTests
             }
             using var database = new Database(Path.Combine(root, "user.sqlite3"));
             var voices = new VoiceRegistry(database);
+            var catalog = OfficialVoiceCatalog.Load(ProjectPath("assets", "official-voices.json"));
             using var manager = new OfficialProfilePackManager(Path.Combine(root, "data"), database, voices,
-                OfficialVoiceCatalog.Load(ProjectPath("assets", "official-voices.json")), CastingCatalog());
+                catalog, CastingCatalog());
             var token = TestContext.Current.CancellationToken;
             var moogle = await voices.ResolveSpeakerAsync("npc:moogle", null, "Moogle", 0, "english", token);
             var oldFallback = await voices.ResolveSpeakerAsync(
                 VoiceRegistry.DomainFallbackSpeakerKey("moogle", "feminine_adult"),
                 null, "Old moogle fallback", 0, "english", token);
+            var exarch = await voices.ResolveSpeakerAsync("npc:1029846", 1029846, "Crystal Exarch", 0,
+                "english", token);
             foreach (var model in BaseModelDimensions().Keys)
             {
                 var previous = VoiceRegistry.CreateProfile(
@@ -97,9 +100,24 @@ public sealed partial class OfficialProfilePackManagerTests
                     "{}", "moogle", 5, "{}");
                 previous = await voices.SaveAndAssignAsync(oldFallback.Id, previous, token);
                 await voices.SaveAndAssignAsync(moogle.Id, previous, token);
+                await voices.SaveAndAssignAsync(exarch.Id, VoiceRegistry.CreateProfile(
+                    VoiceProfileKind.Designed, "english", model, null, null, null,
+                    new VoiceReference([0.5f], [2], 1, 1, "Previous Exarch voice")), token);
                 var sync = await manager.SynchronizeAsync(model, token, allowRemoteUpdate: false);
                 Assert.True(sync.ImportedProfiles > 0);
-                Assert.Equal(1, sync.ReconciledAssignments);
+                Assert.Equal(5, sync.ReconciledAssignments);
+
+                var cutsceneGroup = Assert.IsType<OfficialVoiceGroup>(catalog.GetGroup("mysteryvoice"));
+                Assert.Same(catalog.GetGroup("graha-tia"), cutsceneGroup);
+                foreach (var language in new[] { "english", "japanese", "german", "french" })
+                {
+                    var graha = Assert.IsType<StoredVoiceProfile>(
+                        await voices.GetBestVoiceByStableKeyAsync("official:graha-tia", language, model, token));
+                    Assert.Equal(VoiceProfileKind.Official, graha.Kind);
+                    Assert.Equal(graha.Id, (await voices.GetBestVoiceAsync(exarch.Id, language, model, token))?.Id);
+                    Assert.Equal(graha.Id, (await voices.GetBestVoiceByStableKeyAsync(
+                        OfficialVoiceCatalog.CanonicalSpeakerKey(cutsceneGroup.Id), language, model, token))?.Id);
+                }
 
                 var assigned = Assert.IsType<StoredVoiceProfile>(
                     await voices.GetBestVoiceAsync(moogle.Id, "english", model, token));
@@ -115,6 +133,22 @@ public sealed partial class OfficialProfilePackManagerTests
                     Assert.Equal(VoiceProfileKind.Official, profile.Kind);
                 }
             }
+
+            var otherExarch = await voices.ResolveSpeakerAsync("npc:1028924", 1028924, "Crystal Exarch", 0,
+                "english", token);
+            var models = BaseModelDimensions().Keys.ToArray();
+            var repaired = await manager.SynchronizeAsync(models[0], token, allowRemoteUpdate: false);
+            Assert.Equal(0, repaired.ImportedProfiles);
+            Assert.Equal(models.Length * 4, repaired.ReconciledAssignments);
+            foreach (var model in models)
+            foreach (var language in new[] { "english", "japanese", "german", "french" })
+            {
+                var graha = Assert.IsType<StoredVoiceProfile>(
+                    await voices.GetBestVoiceByStableKeyAsync("official:graha-tia", language, model, token));
+                Assert.Equal(graha.Id, (await voices.GetBestVoiceAsync(otherExarch.Id, language, model, token))?.Id);
+            }
+            Assert.Equal(0, (await manager.SynchronizeAsync(models[0], token, allowRemoteUpdate: false))
+                .ReconciledAssignments);
         }
         finally { Directory.Delete(root, true); }
     }

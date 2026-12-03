@@ -416,25 +416,28 @@ public sealed class VoiceRegistry(Database database)
                     identities.TryAdd(id, group.Id);
             }
         }
-        var profiles = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+        var profiles = new Dictionary<string, Dictionary<(string Language, string ModelHash), string>>(
+            StringComparer.Ordinal);
         await using (var select = connection.CreateCommand())
         {
             select.Transaction = transaction;
             select.CommandText = """
-                SELECT s.stable_key,p.language,p.id
+                SELECT s.stable_key,p.language,p.model_hash,p.id
                 FROM speaker s JOIN speaker_voice sv ON sv.speaker_id=s.id
                 JOIN voice_profile p ON p.id=sv.profile_id
-                WHERE s.stable_key LIKE 'official:%' AND p.kind=2 AND p.model_hash=$model
+                WHERE s.stable_key LIKE 'official:%' AND p.kind=2
+                  AND (p.model_hash=$model OR s.stable_key=$exarchVoice)
                 ORDER BY sv.priority DESC,p.created_utc DESC,p.id
                 """;
             select.Parameters.AddWithValue("$model", modelHash);
+            select.Parameters.AddWithValue("$exarchVoice", OfficialVoiceCatalog.CanonicalSpeakerKey("graha-tia"));
             await using var reader = await select.ExecuteReaderAsync(token).ConfigureAwait(false);
             while (await reader.ReadAsync(token).ConfigureAwait(false))
             {
                 var key = reader.GetString(0);
-                if (!profiles.TryGetValue(key, out var languages))
-                    profiles[key] = languages = new(StringComparer.Ordinal);
-                languages.TryAdd(reader.GetString(1), reader.GetString(2));
+                if (!profiles.TryGetValue(key, out var variants))
+                    profiles[key] = variants = new();
+                variants.TryAdd((reader.GetString(1), reader.GetString(2)), reader.GetString(3));
             }
         }
         await using var assign = connection.CreateCommand();
@@ -451,19 +454,20 @@ public sealed class VoiceRegistry(Database database)
         var speakerParameter = assign.Parameters.Add("$speaker", SqliteType.Integer);
         var profileParameter = assign.Parameters.Add("$profile", SqliteType.Text);
         var languageParameter = assign.Parameters.Add("$language", SqliteType.Text);
-        assign.Parameters.AddWithValue("$model", modelHash);
+        var modelParameter = assign.Parameters.Add("$model", SqliteType.Text);
         assign.Parameters.AddWithValue("$utc", DateTimeOffset.UtcNow.ToString("O"));
         var changed = 0;
         foreach (var (speakerId, groupId) in identities)
         {
             if (groupId is null
-                || !profiles.TryGetValue(OfficialVoiceCatalog.CanonicalSpeakerKey(groupId), out var languages))
+                || !profiles.TryGetValue(OfficialVoiceCatalog.CanonicalSpeakerKey(groupId), out var variants))
                 continue;
             speakerParameter.Value = speakerId;
-            foreach (var (language, profileId) in languages)
+            foreach (var ((language, model), profileId) in variants)
             {
                 profileParameter.Value = profileId;
                 languageParameter.Value = language;
+                modelParameter.Value = model;
                 changed += await assign.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
         }

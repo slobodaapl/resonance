@@ -116,17 +116,28 @@ public sealed class OfficialVoiceCatalog
 
     public OfficialVoiceGroup? Resolve(uint? npcBaseId, string displayName, string language)
     {
-        if (npcBaseId is { } id && byNpcBaseId.TryGetValue(id, out var exact)) return exact;
+        if (npcBaseId is { } id && byNpcBaseId.TryGetValue(id, out var exact)) return ResolveVoiceGroup(exact);
         var normalizedLanguage = NormalizeLanguage(language);
-        return byExactActorToken.GetValueOrDefault(NormalizeActorToken(displayName))
-               ?? byAlias.GetValueOrDefault((normalizedLanguage, NormalizeAlias(displayName)))
-               ?? byActorToken.GetValueOrDefault((normalizedLanguage, NormalizeActorToken(displayName)));
+        return ResolveVoiceGroup(byExactActorToken.GetValueOrDefault(NormalizeActorToken(displayName))
+            ?? byAlias.GetValueOrDefault((normalizedLanguage, NormalizeAlias(displayName)))
+            ?? byActorToken.GetValueOrDefault((normalizedLanguage, NormalizeActorToken(displayName))));
     }
 
-    public OfficialVoiceGroup? GetGroup(string groupId) =>
+    public OfficialVoiceGroup? GetGroup(string groupId) => ResolveVoiceGroup(GetPackGroup(groupId));
+
+    internal OfficialVoiceGroup? GetPackGroup(string groupId) =>
         Groups.FirstOrDefault(group => String.Equals(group.Id, groupId, StringComparison.Ordinal));
 
-    public static string CanonicalSpeakerKey(string groupId) => $"official:{groupId}";
+    private OfficialVoiceGroup? ResolveVoiceGroup(OfficialVoiceGroup? group)
+    {
+        if (group is null) return null;
+        var voiceGroupId = VoiceGroupId(group.Id);
+        return voiceGroupId == group.Id ? group : GetPackGroup(voiceGroupId) ?? group;
+    }
+
+    public static string CanonicalSpeakerKey(string groupId) => $"official:{VoiceGroupId(groupId)}";
+
+    private static string VoiceGroupId(string groupId) => groupId == "mysteryvoice" ? "graha-tia" : groupId;
 
     private static void ValidateLanguages(string groupId, IEnumerable<string> values)
     {

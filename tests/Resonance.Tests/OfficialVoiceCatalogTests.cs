@@ -24,6 +24,13 @@ public sealed class OfficialVoiceCatalogTests
     [InlineData(null, "PIPPIN", "english", "pipin")]
     [InlineData(null, "PIPIN", "japanese", "pipin")]
     [InlineData(null, "Kan-E-Senna", "english", "kanesenna")]
+    [InlineData(1028924u, "irrelevant", "english", "graha-tia")]
+    [InlineData(1029846u, "irrelevant", "english", "graha-tia")]
+    [InlineData(null, "Crystal Exarch", "english", "graha-tia")]
+    [InlineData(null, "水晶公", "japanese", "graha-tia")]
+    [InlineData(null, "Kristallexarch", "german", "graha-tia")]
+    [InlineData(null, "exarque du Cristal", "french", "graha-tia")]
+    [InlineData(null, "MYSTERYVOICE", "english", "graha-tia")]
     public void ShippedCharacterResolvesFromNpcIdentityOrLocalizedName(
         uint? npcBaseId, string displayName, string language, string groupId)
     {
@@ -77,7 +84,7 @@ public sealed class OfficialVoiceCatalogTests
             Assert.Empty(group.Sources);
             Assert.NotEmpty(group.ExactActorTokens);
             Assert.All(group.ExactActorTokens,
-                actorToken => Assert.Same(group, catalog.Resolve(null, actorToken, "french")));
+                actorToken => Assert.Same(catalog.GetGroup(group.Id), catalog.Resolve(null, actorToken, "french")));
         });
         Assert.Equal(catalog.Groups.SelectMany(group => group.ExactActorTokens).Count(),
             catalog.Groups.SelectMany(group => group.ExactActorTokens)
