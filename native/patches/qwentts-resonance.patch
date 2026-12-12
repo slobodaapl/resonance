@@ -703,7 +703,23 @@ diff --git a/ggml/src/ggml-impl.h b/ggml/src/ggml-impl.h
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -3133,12 +3133,53 @@
+@@ -358,15 +358,6 @@
+             turing_devices_without_mma.push_back({ id, device_name });
+         } else if (device_name.substr(0, 21) == "NVIDIA GeForce GTX 16") {
+             turing_devices_without_mma.push_back({ id, device_name });
+-        }
+-
+-        // Temporary performance fix:
+-        // Setting device scheduling strategy for iGPUs with cc121 to "spinning" to avoid delays in cuda synchronize calls.
+-        // TODO: Check for future drivers the default scheduling strategy and
+-        // remove this call again when cudaDeviceScheduleSpin is default.
+-        if (prop.major == 12 && prop.minor == 1) {
+-            CUDA_CHECK(cudaSetDevice(physical_id));
+-            CUDA_CHECK(cudaSetDeviceFlags(cudaDeviceScheduleSpin));
+         }
+
+ #endif  // defined(GGML_USE_HIP)
+@@ -3133,12 +3124,53 @@
  }
  
  // try and fuse nodes and return the number of nodes to skip
@@ -757,6 +773,20 @@ diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
  
      ggml_tensor * node = cgraph->nodes[i];
  
+@@ -5392,6 +5424,13 @@
+         return nullptr;
+     }
+
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++    ggml_cuda_set_device(device);
++    unsigned int flags;
++    CUDA_CHECK(cudaGetDeviceFlags(&flags));
++    CUDA_CHECK(cudaSetDeviceFlags((flags & ~cudaDeviceScheduleMask) | cudaDeviceScheduleBlockingSync));
++#endif
++
+     ggml_backend_cuda_context * ctx = new ggml_backend_cuda_context(device);
+     if (ctx == nullptr) {
+         GGML_LOG_ERROR("%s: failed to allocate context\n", __func__);
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
